@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows MSVC
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download OpenVINO GenAI 2026.5.0.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $url = "https://storage.openvinotoolkit.org/repositories/openvino_genai/packages/2026.5/windows/openvino_genai_windows_2026.5.0.0_x86_64.zip"
+          $expected = "08315b3a2d94b2aa32a9d8bbf9e06cc2f745c87b01e2155878f790f2c2881514"
+          $zip = Join-Path $env:RUNNER_TEMP "openvino_genai.zip"
+          $dest = Join-Path $env:RUNNER_TEMP "openvino_genai"
+          curl.exe --fail --location --retry 5 --retry-delay 2 --output $zip $url
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash
+          if ($hash -ne $expected) { throw "OpenVINO GenAI archive SHA256 mismatch: $hash" }
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          tar -xf $zip -C $dest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $genai = Get-ChildItem -Path $dest -Recurse -Filter "OpenVINOGenAIConfig.cmake" -File | Select-Object -First 1
+          if (-not $genai) { throw "OpenVINOGenAIConfig.cmake not found in the archive" }
+          $ov = Get-ChildItem -Path $dest -Recurse -Filter "OpenVINOConfig.cmake" -File | Select-Object -First 1
+          if (-not $ov) { throw "OpenVINOConfig.cmake not found in the archive" }
+          Add-Content -Path $env:GITHUB_ENV -Value "OpenVINOGenAI_DIR=$($genai.DirectoryName)"
+          Add-Content -Path $env:GITHUB_ENV -Value "OpenVINO_DIR=$($ov.DirectoryName)"
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DNPU_LB_BUILD_APP=ON `
+            -DNPU_LB_WARNINGS_AS_ERRORS=ON `
+            "-DOpenVINOGenAI_DIR=$env:OpenVINOGenAI_DIR" `
+            "-DOpenVINO_DIR=$env:OpenVINO_DIR"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  ubuntu:
+    name: Ubuntu ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc
+            cc: gcc
+            cxx: g++
+          - name: clang
+            cc: clang
+            cxx: clang++
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install compilers
+        run: sudo apt-get update && sudo apt-get install -y build-essential clang
+
+      # npu-lb.exe calls the Win32 API and links OpenVINO GenAI. Ubuntu builds the
+      # portable BALANCE scheduler and runs its tests with warnings as errors.
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=${{ matrix.cc }}
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DNPU_LB_BUILD_APP=OFF
+          -DNPU_LB_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

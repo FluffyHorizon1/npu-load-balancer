@@ -5,11 +5,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -19,6 +23,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "scheduler.hpp"
 
 #include <nlohmann/json.hpp>
 #include <openvino/genai/llm_pipeline.hpp>
@@ -105,15 +111,8 @@ static fs::path model_path(const std::string& m) {
 }
 
 // ----------------------------------------------------------------------------- pipelines
-static std::string resolve_device(const std::string& d) {
-    std::string u = upper(d);
-    if (u == "AUTO") return "AUTO:NPU,GPU,CPU";
-    if (u == "HETERO") return "HETERO:GPU,CPU";
-    if (u == "MULTI") return "MULTI:GPU,CPU";
-    return d;
-}
 static std::unique_ptr<ov::genai::LLMPipeline> make_pipe(const std::string& device, const fs::path& model, const Config& cfg) {
-    std::string dev = resolve_device(device);
+    std::string dev = npu_lb::resolve_device(device);
     ov::AnyMap props;
     fs::path cache = exe_dir() / "cache";
     if (dev.find("NPU") != std::string::npos) {
@@ -162,49 +161,38 @@ static std::string run_generate(ov::genai::LLMPipeline& p, const std::string& pr
 class Balancer {
 public:
     Balancer(const std::vector<std::string>& devices, const fs::path& model, const Config& cfg) : model_name_(model.filename().string()) {
-        for (auto& d : devices) {
+        const std::vector<std::string> loaded = npu_lb::select_available_devices(devices, [&](const std::string& d) {
             try {
                 auto t = Clock::now();
-                auto p = make_pipe(d, model, cfg);
-                devs_.push_back(std::make_unique<Dev>(Dev{d, std::move(p)}));
+                pipes_.push_back(make_pipe(d, model, cfg));
                 std::printf("[balance] %s ready in %.1fs\n", d.c_str(), std::chrono::duration<double>(Clock::now() - t).count());
+                return true;
             } catch (const std::exception& e) {
-                std::string m = e.what(); if (m.size() > 160) m.resize(160);
+                std::string m = e.what(); if (m.size() > 160u) m.resize(160u);
                 std::printf("[balance] %s unavailable: %s\n", d.c_str(), m.c_str());
+                return false;
             }
-        }
-        if (devs_.empty()) { std::cerr << "No device could load the model\n"; std::exit(3); }
+        });
+        if (loaded.empty()) { std::cerr << "No device could load the model\n"; std::exit(3); }
+        sched_ = std::make_unique<npu_lb::LeastBusyScheduler>(loaded);
     }
-    std::vector<std::string> names() const { std::vector<std::string> n; for (auto& d : devs_) n.push_back(d->name); return n; }
-    size_t size() const { return devs_.size(); }
-    std::map<std::string, int> done() const { std::map<std::string, int> m; for (auto& d : devs_) m[d->name] = d->done; return m; }
+    std::vector<std::string> names() const { return sched_->names(); }
+    size_t size() const { return sched_->size(); }
+    std::map<std::string, int> done() const { return sched_->done_counts(); }
 
     std::string generate(const std::vector<Msg>& msgs, size_t max_new, GenStats& st) {
-        Dev* d = nullptr;
-        while (!d) {
-            {
-                std::lock_guard<std::mutex> g(pick_);
-                for (auto& c : devs_) {
-                    if (c->busy) continue;
-                    if (!d || c->done < d->done) d = c.get();
-                }
-                if (d) d->busy = true;
-            }
-            if (!d) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
+        const size_t i = sched_->acquire();
         std::string out;
-        try { out = run_generate(*d->pipe, chatml(msgs, model_name_), max_new, st); }
-        catch (...) { d->busy = false; throw; }
-        st.device = d->name; d->done++; d->busy = false;
+        try { out = run_generate(*pipes_[i], chatml(msgs, model_name_), max_new, st); }
+        catch (...) { sched_->abandon(i); throw; }
+        st.device = sched_->name_at(i);
+        sched_->complete(i);
         return out;
     }
 private:
-    struct Dev { std::string name; std::unique_ptr<ov::genai::LLMPipeline> pipe; std::atomic<bool> busy{false}; std::atomic<int> done{0};
-                 Dev(std::string n, std::unique_ptr<ov::genai::LLMPipeline> p) : name(std::move(n)), pipe(std::move(p)) {}
-                 Dev(Dev&& o) : name(o.name), pipe(std::move(o.pipe)) {} };
-    std::vector<std::unique_ptr<Dev>> devs_;
-    std::mutex pick_;
     std::string model_name_;
+    std::vector<std::unique_ptr<ov::genai::LLMPipeline>> pipes_;
+    std::unique_ptr<npu_lb::LeastBusyScheduler> sched_;
 };
 
 // ----------------------------------------------------------------------------- args
@@ -218,8 +206,8 @@ static Args parse_args(int argc, char** argv) {
     Args a; if (argc > 1) a.cmd = lower(argv[1]);
     for (int i = 2; i < argc; ++i) {
         std::string k = argv[i];
-        if (k.size() > 1 && k[0] == '-') {
-            k.erase(0, k.find_first_not_of('-')); k = lower(k);
+        if (k.size() > 1u && k[0] == '-') {
+            k.erase(0u, k.find_first_not_of('-')); k = lower(k);
             if (k == "d") k = "device"; if (k == "m") k = "model";
             std::string v = "1";
             if (i + 1 < argc && argv[i + 1][0] != '-') v = argv[++i];
@@ -278,7 +266,7 @@ static int cmd_bench_one(const Args& a) {
         }
         out["ok"] = true;
     } catch (const std::exception& e) {
-        std::string m = e.what(); if (m.size() > 300) m = m.substr(m.size() - 300);
+        std::string m = e.what(); if (m.size() > 300u) m = m.substr(m.size() - 300u);
         out["ok"] = false; out["error"] = m;
     }
     out["peak_ws_gb"] = std::round(peak_ws_gb() * 100) / 100;
@@ -287,10 +275,14 @@ static int cmd_bench_one(const Args& a) {
 }
 
 static std::string run_capture(const std::string& cmdline) {
-    std::string out; FILE* p = _popen(("\"" + cmdline + "\" 2>&1").c_str(), "r");  // outer quotes for cmd.exe
-    if (!p) return out; char buf[4096];
-    while (std::fgets(buf, sizeof buf, p)) out += buf;
-    _pclose(p); return out;
+    std::string out;
+    FILE* pipe = nullptr;
+    const std::string wrapped = "\"" + cmdline + "\" 2>&1";  // outer quotes for cmd.exe
+    if (::_popen_s(&pipe, wrapped.c_str(), "r") != 0 || pipe == nullptr) return out;
+    char buf[4096];
+    while (std::fgets(buf, static_cast<int>(sizeof buf), pipe) != nullptr) out += buf;
+    _pclose(pipe);
+    return out;
 }
 static std::string fnum(const json& j, const char* k, const char* f) {
     if (!j.contains(k) || !j[k].is_number()) return "-"; char b[32]; std::snprintf(b, sizeof b, f, j[k].get<double>()); return b;
@@ -301,7 +293,7 @@ static int cmd_bench(const Args& a, bool apply_defaults) {
     fs::path model = model_path(a.get("model", cfg.model));
     std::vector<std::string> configs = split(a.get("configs", "NPU,GPU,CPU,AUTO,HETERO,BALANCE"));
     std::string tokens = a.get("tokens", "96");
-    fs::path outdir = a.get("out", (exe_dir() / "benchmarks").string()); fs::create_directories(outdir);
+    fs::path outdir = a.get("out", (exe_dir() / "benchmarks").string()); (void)fs::create_directories(outdir);
     std::string exe = (exe_dir() / "npu-lb.exe").string();
     std::vector<json> results;
     for (auto& c : configs) {
@@ -313,7 +305,7 @@ static int cmd_bench(const Args& a, bool apply_defaults) {
         std::string cl = "\"" + exe + "\" bench-one --device " + c + " --model \"" + model.string() + "\" --tokens " + tokens;
         std::string o = run_capture(cl);
         size_t pos = o.rfind("RESULT ");
-        if (pos == std::string::npos) { std::printf("no result:\n%s\n", o.substr(o.size() > 400 ? o.size() - 400 : 0).c_str()); continue; }
+        if (pos == std::string::npos) { std::printf("no result:\n%s\n", o.substr(o.size() > 400u ? o.size() - 400u : 0u).c_str()); continue; }
         try { json r = json::parse(o.substr(pos + 7, o.find('\n', pos) - pos - 7)); results.push_back(r);
               std::printf("%s\n", r.dump().c_str()); } catch (...) { std::printf("unparseable result\n"); }
     }
@@ -325,7 +317,7 @@ static int cmd_bench(const Args& a, bool apply_defaults) {
     std::ofstream(outdir / (stem + ".json")) << json(results).dump(2) << "\n";
     std::ofstream(outdir / (stem + ".md")) << md;
     std::printf("\n%s\nSaved to %s\n", md.c_str(), outdir.string().c_str());
-    for (auto& r : results) if (!r.value("ok", false)) std::printf("  %s failed: %s\n", r.value("config", "?").c_str(), r.value("error", "").substr(0, 160).c_str());
+    for (auto& r : results) if (!r.value("ok", false)) std::printf("  %s failed: %s\n", r.value("config", "?").c_str(), r.value("error", "").substr(0u, 160u).c_str());
 
     if (apply_defaults) {
         const json* best_single = nullptr; const json* best_agg = nullptr;
@@ -356,7 +348,7 @@ static int cmd_chat(const Args& a) {
     try {
         if (balance) bal = std::make_unique<Balancer>(cfg.balance_devices, model, cfg); else pipe = make_pipe(dev, model, cfg);
     } catch (const std::exception& e) {
-        std::string m = e.what(); std::cerr << "Failed to load on " << dev << ": " << m.substr(m.size() > 300 ? m.size() - 300 : 0) << "\n";
+        std::string m = e.what(); std::cerr << "Failed to load on " << dev << ": " << m.substr(m.size() > 300u ? m.size() - 300u : 0u) << "\n";
         std::cerr << "Hint: the NPU needs a symmetric/channel-wise or int8 model; use --device GPU/CPU/AUTO for other models.\n"; return 3;
     }
     std::vector<Msg> hist = {{"system", sys}};
@@ -365,7 +357,7 @@ static int cmd_chat(const Args& a) {
         std::string u;
         if (!one_shot.empty()) u = one_shot; else { std::printf("\nYou> "); std::fflush(stdout); if (!std::getline(std::cin, u)) break; }
         if (u.empty()) continue; if (u == "/exit") break;
-        if (u == "/reset") { hist.resize(1); std::printf("(history cleared)\n"); continue; }
+        if (u == "/reset") { hist.resize(1u); std::printf("(history cleared)\n"); continue; }
         hist.push_back({"user", u});
         std::printf("AI> "); std::fflush(stdout);
         GenStats st; std::string text, acc; bool shown_any = false;
@@ -378,7 +370,7 @@ static int cmd_chat(const Args& a) {
                                        std::printf("%s", acc.c_str()); std::fflush(stdout); acc.clear(); }); std::printf("\n"); st.device = dev; }
         std::printf("[%s  %.1f tok/s  ttft %.0f ms  %zu tokens]\n", st.device.c_str(), st.tok_s, st.ttft_ms, st.tokens);
         hist.push_back({"assistant", strip_think(text)});
-        if (hist.size() > 9) hist.erase(hist.begin() + 1, hist.end() - 8);
+        if (hist.size() > 9u) hist.erase(hist.begin() + 1, hist.end() - 8);
         if (!one_shot.empty()) break;
     }
     return 0;
@@ -394,7 +386,7 @@ static std::string summarize(const AlertGroup& g) {
               {"dest", e.value("dest_ip", "") + ":" + std::to_string(e.value("dest_port", 0))},
               {"count", g.count}, {"first_seen", g.first}, {"last_seen", g.last}};
     if (e.contains("app_proto")) d["app_proto"] = e["app_proto"];
-    if (e.contains("payload_printable") && e["payload_printable"].is_string()) d["payload"] = e["payload_printable"].get<std::string>().substr(0, 200);
+    if (e.contains("payload_printable") && e["payload_printable"].is_string()) d["payload"] = e["payload_printable"].get<std::string>().substr(0u, 200u);
     return d.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
@@ -408,7 +400,16 @@ static int cmd_triage(const Args& a) {
         std::string rp = a.get("remote-path", "/var/log/suricata/eve.json"), tail = a.get("tail", "5000");
         std::string cmd = "ssh -o BatchMode=yes " + a.get("remote") + " \"sudo -n tail -n " + tail + " " + rp + " 2>/dev/null || tail -n " + tail + " " + rp + "\" > \"" + path + "\"";
         std::printf("Pulling last %s events from %s:%s ...\n", tail.c_str(), a.get("remote").c_str(), rp.c_str());
-        if (std::system(("\"" + cmd + "\"").c_str()) != 0 || !fs::exists(path) || fs::file_size(path) == 0) { std::cerr << "Could not read eve.json over ssh\n"; return 4; }
+        int rc = 0;
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996) // std::system has no secure-CRT replacement
+#endif
+        rc = std::system(("\"" + cmd + "\"").c_str());
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+        if (rc != 0 || !fs::exists(path) || fs::file_size(path) == 0) { std::cerr << "Could not read eve.json over ssh\n"; return 4; }
     }
     if (path.empty() || !fs::exists(path)) { std::cerr << "Give --eve <file> or --remote <ssh alias>\n"; return 4; }
     size_t max_alerts = (size_t)std::stoi(a.get("max-alerts", "50")), batch = (size_t)std::max(1, std::stoi(a.get("batch", "2")));
@@ -459,7 +460,7 @@ static int cmd_triage(const Args& a) {
 
     char stamp[32]; std::time_t tt = std::time(nullptr); std::tm tm{}; localtime_s(&tm, &tt); std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
     fs::path outp = a.get("out", (exe_dir() / "reports" / (std::string("triage-") + stamp + ".md")).string());
-    fs::create_directories(outp.parent_path());
+    (void)fs::create_directories(outp.parent_path());
     std::ofstream o(outp);
     std::string devs; for (auto& n : bal.names()) devs += (devs.empty() ? "" : "+") + n;
     o << "# Suricata alert triage\n\nSource: `" << path << "`  \nModel: `" << model.filename().string() << "` on `" << devs << "`  \nGenerated: " << now_str()
