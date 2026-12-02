@@ -276,9 +276,16 @@ static int cmd_bench_one(const Args& a) {
 
 static std::string run_capture(const std::string& cmdline) {
     std::string out;
-    FILE* pipe = nullptr;
     const std::string wrapped = "\"" + cmdline + "\" 2>&1";  // outer quotes for cmd.exe
-    if (::_popen_s(&pipe, wrapped.c_str(), "r") != 0 || pipe == nullptr) return out;
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996) // _popen has no declared _popen_s in this SDK
+#endif
+    FILE* pipe = _popen(wrapped.c_str(), "r");
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+    if (!pipe) return out;
     char buf[4096];
     while (std::fgets(buf, static_cast<int>(sizeof buf), pipe) != nullptr) out += buf;
     _pclose(pipe);
@@ -306,7 +313,7 @@ static int cmd_bench(const Args& a, bool apply_defaults) {
         std::string o = run_capture(cl);
         size_t pos = o.rfind("RESULT ");
         if (pos == std::string::npos) { std::printf("no result:\n%s\n", o.substr(o.size() > 400u ? o.size() - 400u : 0u).c_str()); continue; }
-        try { json r = json::parse(o.substr(pos + 7, o.find('\n', pos) - pos - 7)); results.push_back(r);
+        try { json r = json::parse(o.substr(pos + 7u, o.find('\n', pos) - pos - 7u)); results.push_back(r);
               std::printf("%s\n", r.dump().c_str()); } catch (...) { std::printf("unparseable result\n"); }
     }
     std::string md = "| Config | OK | single tok/s | aggregate tok/s | TTFT ms | load s | peak RAM GB |\n|---|---|---|---|---|---|---|\n";
