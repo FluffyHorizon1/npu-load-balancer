@@ -1,0 +1,7 @@
+{
+  "model": "Qwen3-0.6B-int8-ov",
+  "chat_device": "NPU",
+  "triage_device": "BALANCE",
+  "balance_devices": ["NPU", "GPU", "CPU"],
+  "max_prompt_len": 2048
+}

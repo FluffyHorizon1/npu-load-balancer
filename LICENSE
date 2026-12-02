@@ -1,0 +1,80 @@
+Secured Cyber Solutions Ltd Proprietary Licence - Non-Commercial
+
+Copyright (c) 2026 Secured Cyber Solutions Ltd (UK company number 15477675).
+All rights reserved except as expressly granted below.
+
+1. DEFINITIONS
+   "Software" means the source code, scripts, documentation and any compiled
+   binaries in this repository or distributed with it, including modifications.
+   "Licensor" means Secured Cyber Solutions Ltd.
+   "Commercial Use" means any use intended for or directed towards commercial
+   advantage or monetary compensation, including use by or for a company or
+   other organisation in the course of its business, use to provide a paid or
+   revenue-generating product or service, consulting or managed-service use,
+   and use inside any product or service that is sold, licensed or otherwise
+   monetised.
+
+2. PERMITTED USE
+   Subject to the terms of this licence, you are granted a non-exclusive,
+   non-transferable, revocable, royalty-free licence to:
+   (a) view and read the source code;
+   (b) run and use the Software for personal, educational, research and
+       non-commercial evaluation purposes;
+   (c) modify the Software for your own personal, non-commercial use; and
+   (d) redistribute the Software, modified or unmodified, free of charge and
+       for non-commercial purposes only, provided that this licence text and
+       the copyright notice above are kept intact and included with every
+       copy or derivative work you distribute.
+
+3. RESTRICTIONS
+   Without the prior written permission of the Licensor you must NOT:
+   (a) make any Commercial Use of the Software;
+   (b) sell, resell, rent, lease or charge for the Software or access to it;
+   (c) sublicense the Software or grant any rights in it to others other than
+       by redistribution under this licence as set out in section 2(d);
+   (d) include the Software, or any part of it, in any commercial product or
+       service;
+   (e) remove or alter any copyright, licence or attribution notice; or
+   (f) describe the Software as open source or imply endorsement by the
+       Licensor.
+   To request permission for commercial use, contact Secured Cyber Solutions Ltd
+   in writing (via the contact details published on the GitHub profile or
+   company website) before any such use begins.
+
+4. THIRD-PARTY COMPONENTS
+   The Software uses third-party components that remain under their own
+   licences and are NOT covered by this licence, including the OpenVINO
+   runtime and OpenVINO GenAI (Apache-2.0, Intel Corporation) and the
+   nlohmann/json library (MIT, see third_party/LICENSE-nlohmann-json.MIT).
+   Language models are not included in this repository and are subject to
+   their own licences.
+
+5. OWNERSHIP
+   The Software is licensed, not sold. The Licensor retains all right, title
+   and interest in the Software. No rights are granted other than those
+   expressly stated in this licence.
+
+6. TERMINATION
+   This licence terminates automatically if you breach any of its terms. On
+   termination you must stop using the Software and delete all copies in your
+   possession.
+
+7. NO WARRANTY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, SATISFACTORY QUALITY AND NON-INFRINGEMENT.
+
+8. LIMITATION OF LIABILITY
+   TO THE FULLEST EXTENT PERMITTED BY LAW, THE LICENSOR SHALL NOT BE LIABLE
+   FOR ANY CLAIM, DAMAGES, LOSS OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT
+   (INCLUDING NEGLIGENCE) OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+   WITH THE SOFTWARE OR ITS USE OR OTHER DEALINGS IN THE SOFTWARE, INCLUDING
+   ANY INDIRECT OR CONSEQUENTIAL LOSS. Nothing in this licence excludes or
+   limits liability that cannot be excluded or limited under the laws of
+   England and Wales.
+
+9. GOVERNING LAW
+   This licence and any dispute or claim arising out of or in connection with
+   it (including non-contractual disputes or claims) are governed by the laws
+   of England and Wales, and the courts of England and Wales have exclusive
+   jurisdiction.
